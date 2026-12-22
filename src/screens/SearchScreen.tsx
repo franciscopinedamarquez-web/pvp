@@ -1,46 +1,36 @@
 import React, { useState, useCallback, useRef } from 'react';
 import { View, Text, StyleSheet, TextInput, FlatList, TouchableOpacity, ActivityIndicator, Keyboard, KeyboardAvoidingView, Platform } from 'react-native';
 import { Colors, Spacing, BorderRadius } from '../utils/theme';
-import { searchByText, getAllProducts } from '../services/productService';
+import { searchByText } from '../services/productService';
 import type { Product } from '../services/productService';
 import ProductCard from '../components/ProductCard';
 import ProductDetail from '../components/ProductDetail';
-
-const CATEGORIES = [
-  { key: 'all', label: '🔍 Todo' },
-  { key: 'comics', label: '📚 Cómics' },
-  { key: 'manga', label: '🎌 Manga' },
-  { key: 'juegos', label: '🎲 Juegos' },
-  { key: 'merchandising', label: '🎁 Merch' },
-  { key: 'libros', label: '📖 Libros' },
-] as const;
 
 export default function SearchScreen() {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<Product[]>([]);
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
-  const [activeCategory, setActiveCategory] = useState<string>('all');
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const inputRef = useRef<TextInput>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
 
-  const handleSearch = useCallback(async (text: string, category: string) => {
+  const abortRef = useRef<AbortController>();
+  const handleQueryChange = (text: string) => {
+    setQuery(text);
     clearTimeout(debounceRef.current);
-    if (!text.trim() && category === 'all') { setResults([]); setSearched(false); return; }
+    abortRef.current?.abort();
+    if (!text.trim()) { setResults([]); setSearched(false); setLoading(false); return; }
     debounceRef.current = setTimeout(async () => {
+      const ctrl = new AbortController(); abortRef.current = ctrl;
       setLoading(true);
       try {
-        let products = text.trim() ? await searchByText(text) : await getAllProducts();
-        if (category !== 'all') products = products.filter(p => p.category === category);
-        setResults(products); setSearched(true);
-      } finally { setLoading(false); }
-    }, 350);
-  }, []);
-
-  const handleQueryChange = (text: string) => { setQuery(text); handleSearch(text, activeCategory); };
-  const handleCategoryChange = (cat: string) => { setActiveCategory(cat); handleSearch(query, cat); };
-  const handleClear = () => { setQuery(''); setResults([]); setSearched(false); setActiveCategory('all'); inputRef.current?.focus(); };
+        const products = await searchByText(text, ctrl.signal);
+        setResults(products); setSearched(true); setLoading(false);
+      } catch (e: any) { if (e?.name !== 'AbortError') setLoading(false); }
+    }, 250);
+  };
+  const handleClear = () => { setQuery(''); setResults([]); setSearched(false); inputRef.current?.focus(); };
 
   if (selectedProduct) return <ProductDetail product={selectedProduct} onClose={() => setSelectedProduct(null)} />;
 
@@ -52,13 +42,6 @@ export default function SearchScreen() {
           <TextInput ref={inputRef} style={styles.input} value={query} onChangeText={handleQueryChange} placeholder="Buscar por nombre, SKU, editorial..." placeholderTextColor={Colors.textMuted} returnKeyType="search" autoCorrect={false} autoCapitalize="none" />
           {query.length > 0 && <TouchableOpacity onPress={handleClear} style={styles.clearButton}><Text style={styles.clearText}>✕</Text></TouchableOpacity>}
         </View>
-        <FlatList horizontal data={CATEGORIES} keyExtractor={item => item.key} showsHorizontalScrollIndicator={false} contentContainerStyle={styles.categoryList}
-          renderItem={({ item }) => (
-            <TouchableOpacity style={[styles.categoryChip, activeCategory === item.key && styles.categoryChipActive]} onPress={() => handleCategoryChange(item.key)}>
-              <Text style={[styles.categoryChipText, activeCategory === item.key && styles.categoryChipTextActive]}>{item.label}</Text>
-            </TouchableOpacity>
-          )}
-        />
       </View>
       {loading ? (
         <View style={styles.centerState}><ActivityIndicator color={Colors.primary} size="large" /><Text style={styles.loadingText}>Buscando...</Text></View>

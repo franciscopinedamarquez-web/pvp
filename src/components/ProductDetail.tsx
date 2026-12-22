@@ -1,9 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   SafeAreaView, Image, FlatList, Dimensions,
 } from 'react-native';
 import { Colors, Spacing, BorderRadius } from '../utils/theme';
+import { getProductById } from '../services/productService';
 import type { Product } from '../services/productService';
 
 interface ProductDetailProps {
@@ -27,7 +28,14 @@ const CAT_EMOJI: Record<Product['category'], string> = {
 
 const { width: SCREEN_WIDTH } = Dimensions.get('window');
 
-export default function ProductDetail({ product, onClose }: ProductDetailProps) {
+export default function ProductDetail({ product: initialProduct, onClose }: ProductDetailProps) {
+  const [product, setProduct] = useState<Product>(initialProduct);
+  useEffect(() => {
+    if (initialProduct.fullDescription) return;
+    let alive = true;
+    getProductById(initialProduct.id).then(p => { if (alive && p) setProduct(p); });
+    return () => { alive = false; };
+  }, [initialProduct.id]);
   const categoryColor = CATEGORY_COLORS[product.category];
   const isOutOfStock = product.stockStatus === 'outofstock';
   const isLowStock = product.stockQuantity > 0 && product.stockQuantity <= 2;

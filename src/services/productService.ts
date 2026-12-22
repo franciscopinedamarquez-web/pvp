@@ -23,14 +23,7 @@ export interface Product {
   categories: string[];
 }
 
-const WC_URL    = process.env.EXPO_PUBLIC_WC_URL    ?? 'https://www.alcalacomics.com/wp-json/wc/v3';
-const WC_KEY    = process.env.EXPO_PUBLIC_WC_KEY    ?? '';
-const WC_SECRET = process.env.EXPO_PUBLIC_WC_SECRET ?? '';
-
-function apiUrl(path: string, params: Record<string, string> = {}): string {
-  const qs = new URLSearchParams({ consumer_key: WC_KEY, consumer_secret: WC_SECRET, ...params });
-  return `${WC_URL}${path}?${qs.toString()}`;
-}
+import { wcGet } from './api';
 
 // Extrae precios del price_html de WooCommerce
 // price_html es exactamente lo que muestra el frontend
@@ -66,60 +59,68 @@ function parsePriceHtml(html: string): { regular: string; sale?: string; current
   return { regular: current, current };
 }
 
-export async function searchByBarcode(barcode: string): Promise<Product | null> {
+const LIST_FIELDS = 'id,sku,name,price_html,stock_quantity,stock_status,images,categories,attributes,short_description,tags,weight,dimensions';
+const TTL_LIST = 60_000;        // 1 min
+const TTL_STATIC = 10 * 60_000; // 10 min
+const PUBLISHED = { status: 'publish', _fields: LIST_FIELDS };
+
+const barcodeCache = new Map<string, Product>();
+
+async function list(params: Record<string, string>, ttl = TTL_LIST, signal?: AbortSignal): Promise<Product[]> {
   try {
-    const res = await fetch(apiUrl('/products', { sku: barcode, per_page: '1' }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (Array.isArray(data) && data.length > 0) return mapWooProduct(data[0]);
-    const res2 = await fetch(apiUrl('/products', { search: barcode, per_page: '5' }));
-    const data2 = await res2.json();
-    if (Array.isArray(data2) && data2.length > 0) return mapWooProduct(data2[0]);
-    return null;
+    const data = await wcGet('/products', { ...PUBLISHED, ...params }, { ttl, signal });
+    return Array.isArray(data) ? data.map(mapWooProduct) : [];
+  } catch (e: any) {
+    if (e?.name === 'AbortError') throw e;
+    console.error('[WooCommerce] Error:', e);
+    return [];
+  }
+}
+
+/** Escaneo: SKU exacto (1 resultado, ficha completa). Resultado cacheado en sesión. */
+export async function searchByBarcode(barcode: string): Promise<Product | null> {
+  const code = barcode.trim();
+  const cached = barcodeCache.get(code);
+  if (cached) return cached;
+  try {
+    // En paralelo: SKU exacto y búsqueda general (se usa el primero que acierte, prefiriendo SKU)
+    const bySku = wcGet('/products', { sku: code, per_page: '1' }, { ttl: TTL_LIST, timeout: 8000 });
+    const bySearch = wcGet('/products', { search: code, per_page: '1', status: 'publish' }, { ttl: TTL_LIST, timeout: 8000 }).catch(() => []);
+    const a = await bySku;
+    let p = Array.isArray(a) && a.length ? a[0] : null;
+    if (!p) { const b = await bySearch; p = Array.isArray(b) && b.length ? b[0] : null; }
+    if (!p) return null;
+    const product = mapWooProduct(p);
+    barcodeCache.set(code, product);
+    return product;
   } catch (error) {
     console.error('[WooCommerce] Error en searchByBarcode:', error);
     return null;
   }
 }
 
-export async function searchByText(query: string): Promise<Product[]> {
-  if (!query.trim()) return [];
-  try {
-    const res = await fetch(apiUrl('/products', { search: query.trim(), per_page: '30', status: 'publish' }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data.map(mapWooProduct);
-  } catch (error) {
-    console.error('[WooCommerce] Error en searchByText:', error);
-    return [];
-  }
+export function searchByText(query: string, signal?: AbortSignal): Promise<Product[]> {
+  if (!query.trim()) return Promise.resolve([]);
+  return list({ search: query.trim(), per_page: '30' }, TTL_LIST, signal);
 }
 
-export async function getAllProducts(): Promise<Product[]> {
+export const getAllProducts = () => list({ per_page: '100', orderby: 'date', order: 'desc' });
+export const getOutOfStockProducts = () => list({ stock_status: 'outofstock', per_page: '100' });
+export const getBestSellers = () => list({ per_page: '20', orderby: 'popularity', order: 'desc' });
+
+/** Ficha completa (con descripción larga) */
+export async function getProductById(id: number): Promise<Product | null> {
   try {
-    const res = await fetch(apiUrl('/products', { per_page: '100', status: 'publish', orderby: 'date', order: 'desc' }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data.map(mapWooProduct);
-  } catch (error) {
-    console.error('[WooCommerce] Error en getAllProducts:', error);
-    return [];
-  }
+    const p = await wcGet('/products/' + id, {}, { ttl: TTL_LIST });
+    return p ? mapWooProduct(p) : null;
+  } catch { return null; }
 }
 
-export async function getOutOfStockProducts(): Promise<Product[]> {
-  try {
-    const res = await fetch(apiUrl('/products', { stock_status: 'outofstock', per_page: '100', status: 'publish' }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data.map(mapWooProduct);
-  } catch (error) {
-    console.error('[WooCommerce] Error en getOutOfStockProducts:', error);
-    return [];
-  }
+/** Últimos 500 productos: 5 páginas de 100 en paralelo */
+export async function getLatestProducts(): Promise<Product[]> {
+  const pages = await Promise.all([1, 2, 3, 4, 5].map(page =>
+    list({ per_page: '100', orderby: 'date', order: 'desc', page: String(page) })));
+  return pages.flat();
 }
 
 function mapWooProduct(p: any): Product {
@@ -189,48 +190,6 @@ function extractAttribute(p: any, attributeName: string): string | undefined {
   return attr?.options?.[0] ?? attr?.option;
 }
 
-export async function getLatestProducts(): Promise<Product[]> {
-  try {
-    const allProducts: Product[] = [];
-    for (let page = 1; page <= 5; page++) {
-      const res = await fetch(apiUrl('/products', {
-        per_page: '100',
-        status: 'publish',
-        orderby: 'date',
-        order: 'desc',
-        page: String(page),
-      }));
-      if (!res.ok) break;
-      const data = await res.json();
-      if (!Array.isArray(data) || data.length === 0) break;
-      allProducts.push(...data.map(mapWooProduct));
-      if (data.length < 100) break;
-    }
-    return allProducts;
-  } catch (error) {
-    console.error('[WooCommerce] Error en getLatestProducts:', error);
-    return [];
-  }
-}
-
-export async function getBestSellers(): Promise<Product[]> {
-  try {
-    const res = await fetch(apiUrl('/products', {
-      per_page: '20',
-      status: 'publish',
-      orderby: 'popularity',
-      order: 'desc',
-    }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data.map(mapWooProduct);
-  } catch (error) {
-    console.error('[WooCommerce] Error en getBestSellers:', error);
-    return [];
-  }
-}
-
 export interface Category {
   id: number;
   name: string;
@@ -241,44 +200,14 @@ export interface Category {
 
 export async function getCategories(): Promise<Category[]> {
   try {
-    const res = await fetch(apiUrl('/products/categories', {
-      per_page: '100',
-      orderby: 'count',
-      order: 'desc',
-      hide_empty: 'true',
-    }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
+    const data = await wcGet('/products/categories', { per_page: '100', orderby: 'count', order: 'desc', hide_empty: 'true', _fields: 'id,name,slug,count,parent' }, { ttl: TTL_STATIC });
     if (!Array.isArray(data)) return [];
-    return data.map((c: any) => ({
-      id: c.id,
-      name: c.name,
-      slug: c.slug,
-      count: c.count,
-      parent: c.parent,
-    }));
+    return data.map((c: any) => ({ id: c.id, name: c.name, slug: c.slug, count: c.count, parent: c.parent }));
   } catch (error) {
     console.error('[WooCommerce] Error en getCategories:', error);
     return [];
   }
 }
 
-export async function getProductsByCategory(categoryId: number, page: number): Promise<Product[]> {
-  try {
-    const res = await fetch(apiUrl('/products', {
-      category: String(categoryId),
-      per_page: '100',
-      page: String(page),
-      status: 'publish',
-      orderby: 'date',
-      order: 'desc',
-    }));
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (!Array.isArray(data)) return [];
-    return data.map(mapWooProduct);
-  } catch (error) {
-    console.error('[WooCommerce] Error en getProductsByCategory:', error);
-    return [];
-  }
-}
+export const getProductsByCategory = (categoryId: number, page: number) =>
+  list({ category: String(categoryId), per_page: '100', page: String(page), orderby: 'date', order: 'desc' });

@@ -32,16 +32,16 @@ export default function ScannerScreen() {
 
   useEffect(() => {
     if (product || notFound) {
-      Animated.spring(resultAnim, { toValue: 1, useNativeDriver: true, tension: 100, friction: 8 }).start();
+      Animated.timing(resultAnim, { toValue: 1, duration: 120, useNativeDriver: true }).start();
     } else {
       resultAnim.setValue(0);
     }
   }, [product, notFound]);
 
   const handleBarCodeScanned = async ({ data }: { type: string; data: string }) => {
-    if (scanned || data === lastCode) return;
+    if (scanned) return;
     setScanned(true); setLastCode(data); setLoading(true); setProduct(null); setNotFound(false);
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     try {
       const result = await searchByBarcode(data);
       if (result) { setProduct(result); Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); }
@@ -79,7 +79,8 @@ export default function ScannerScreen() {
         <CameraView
           style={StyleSheet.absoluteFill}
           facing="back"
-          barcodeScannerSettings={{ barcodeTypes: ['ean13', 'ean8', 'code128', 'code39', 'upc_a', 'upc_e', 'qr'] }}
+          autofocus="on"
+          barcodeScannerSettings={{ barcodeTypes: ['ean13', 'ean8', 'upc_a', 'code128'] }}
           onBarcodeScanned={scanned ? undefined : handleBarCodeScanned}
         />
         <View style={styles.overlay}>

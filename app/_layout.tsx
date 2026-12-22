@@ -31,6 +31,7 @@ export default function RootLayout() {
         <Tabs.Screen name="scanner" options={{ title: 'Escáner', headerTitle: '📷 Escáner', tabBarIcon: ({ focused }) => <TabIcon emoji="📷" focused={focused} /> }} />
         <Tabs.Screen name="search" options={{ title: 'Buscar', headerTitle: '🔍 Buscar', tabBarIcon: ({ focused }) => <TabIcon emoji="🔍" focused={focused} /> }} />
         <Tabs.Screen name="categories" options={{ title: 'Categorías', headerTitle: '📂 Categorías', tabBarIcon: ({ focused }) => <TabIcon emoji="📂" focused={focused} /> }} />
+        <Tabs.Screen name="orders" options={{ title: 'Pedidos', headerTitle: '🧾 Pedidos', tabBarIcon: ({ focused }) => <TabIcon emoji="🧾" focused={focused} /> }} />
       </Tabs>
     </>
   );

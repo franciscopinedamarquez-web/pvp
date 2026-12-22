@@ -42,19 +42,21 @@ export default function HomeScreen() {
     } finally { setSectionLoading(false); setRefreshing(false); }
   };
 
-  const handleSearch = useCallback(async (text: string) => {
+  const abortRef = useRef<AbortController>();
+  const handleQueryChange = (text: string) => {
+    setQuery(text);
     clearTimeout(debounceRef.current);
-    if (!text.trim()) { setResults([]); setSearched(false); return; }
+    abortRef.current?.abort();
+    if (!text.trim()) { setResults([]); setSearched(false); setLoading(false); return; }
     debounceRef.current = setTimeout(async () => {
+      const ctrl = new AbortController(); abortRef.current = ctrl;
       setLoading(true);
       try {
-        const products = await searchByText(text);
-        setResults(products); setSearched(true);
-      } finally { setLoading(false); }
-    }, 350);
-  }, []);
-
-  const handleQueryChange = (text: string) => { setQuery(text); handleSearch(text); };
+        const products = await searchByText(text, ctrl.signal);
+        setResults(products); setSearched(true); setLoading(false);
+      } catch (e: any) { if (e?.name !== 'AbortError') setLoading(false); }
+    }, 250);
+  };
   const handleClear = () => { setQuery(''); setResults([]); setSearched(false); inputRef.current?.focus(); };
 
   if (selectedProduct) return <ProductDetail product={selectedProduct} onClose={() => setSelectedProduct(null)} />;
